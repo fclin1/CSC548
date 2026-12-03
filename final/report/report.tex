@@ -1,155 +1,424 @@
+%%
+%% CSC 548: Parallel Systems — Final Project Report
+%% Formatted using the ACM sigconf 2-column proceedings template
+%%
 \documentclass[sigconf,nonacm]{acmart}
 
-\usepackage{amsmath,amssymb,amsfonts}
-\usepackage{graphicx}
-\usepackage{booktabs}
-\usepackage{microtype}
 \usepackage{listings}
 \usepackage{xcolor}
+\usepackage{microtype}
+
+\graphicspath{{../figures/}{figures/}{./}}
 
 \lstset{
-  basicstyle=\ttfamily\footnotesize,
+  language=C,
+  basicstyle=\ttfamily\scriptsize,
   breaklines=true,
   frame=single,
   numbers=none,
-  keywordstyle=\color{blue},
-  commentstyle=\color{gray}
+  keywordstyle=\color{blue!70!black}\bfseries,
+  commentstyle=\color{gray!80!black}\itshape,
+  stringstyle=\color{teal!70!black},
+  columns=fullflexible
 }
+
+\AtBeginDocument{%
+  \providecommand\BibTeX{{%
+    Bib\TeX}}}
+
+\acmConference[CSC 548 '26]{NC State University CSC 548: Parallel Systems Final Project}{December 2026}{Raleigh, NC, USA}
 
 \begin{document}
 
-\title{Parallel K-Means Clustering on NVIDIA GPUs: Pure C11 \& CUDA}
+\title[Parallel K-Means Clustering on NVIDIA GPUs]{Parallel K-Means Clustering on NVIDIA GPUs in Pure ISO C11 and CUDA}
 
 \author{Frank Lin}
+\email{fclin@ncsu.edu}
 \affiliation{%
   \institution{Department of Computer Science, North Carolina State University}
   \city{Raleigh}
   \state{North Carolina}
   \country{USA}
 }
-\email{fclin@ncsu.edu}
+
+\renewcommand{\shortauthors}{Frank Lin}
 
 \begin{abstract}
-Lloyd's K-Means clustering is a fundamental unsupervised machine learning algorithm whose computational throughput is heavily constrained by distance evaluations in large-scale datasets. We present a systematic parallel acceleration study comparing a compiler-optimized Pure ISO C11 serial baseline against three progressive CUDA C architectures targeting an NVIDIA GeForce GTX 1080 Ti GPU (Pascal GP102). Using the real-world UCI SUSY benchmark ($5{,}000{,}000$ points, $18$ continuous features), profiler analysis with \texttt{gprof} reveals that distance assignments consume \textbf{97.13\%} of serial execution time. 
-
-We progressively address memory and communication bottlenecks across three distinct CUDA stages: (1) a naive global-memory Array-of-Structures (AoS) baseline; (2) a 128-float Padded Structure-of-Arrays (SoA) layout with tiled shared-memory centroid broadcasts; and (3) a fully on-device implementation combining vectorized \texttt{float4} loads (\texttt{LDG.E.128}), 4-way register reuse, two-tier hierarchical atomic reductions, and Pascal-safe \texttt{\_\_shfl\_down\_sync} warp-shuffle convergence. Stage 3 achieves an overall speedup of \textbf{38.99x} on 1M points (\textbf{249.9 GFLOP/s}, \textbf{10.88 GB/s} effective bandwidth) and over \textbf{33x} on 5M points, far surpassing the theoretical $6\times$ multicore CPU ceiling. An automated verification suite confirms exact numerical parity ($\le 10^{-6}$ relative $L_2$ error and $100.0000\%$ label match).
+We accelerate K-Means clustering on an NVIDIA GTX 1080 Ti GPU (Pascal GP102) and measure it against a compiler-optimized Pure ISO C11 serial baseline (\texttt{kmeans\_seq}). Profiling the baseline with GNU \texttt{gprof} on the 5M-point, 18-feature UCI SUSY dataset shows that Euclidean distance assignment consumes \textbf{97.13\%} of total runtime. We build three CUDA implementations to remove bottlenecks one step at a time: (1) a naive global-memory Array-of-Structures (AoS) offload with host centroid updates (\texttt{cuda\_naive}), (2) a 128-float Padded Structure-of-Arrays (SoA) layout with tiled shared-memory centroid broadcasts (\texttt{cuda\_shmem}), and (3) a fully on-device kernel with \texttt{float4} loads, 4-way register reuse, two-tier atomics, \texttt{\_\_shfl\_down\_sync} warp convergence, and pinned async streams (\texttt{cuda\_device}). On 20-iteration UCI SUSY runs, Stage 3 runs \textbf{36.02$\times$} faster than the serial baseline at $N = 1\text{M}$ (\textbf{232.3 GFLOP/s}) and \textbf{33.06$\times$}--\textbf{39.96$\times$} faster at $N = 5\text{M}$ (up to \textbf{257.0 GFLOP/s}), beating the $6\times$ ideal ceiling of the 6-core host CPU by over $5.5\times$. At $K = 1024$, two-pass shared-memory tiling reaches \textbf{584.4 GFLOP/s}. Eight automated test groups and a full 5M-point check pass within tolerance ($\le 3.03 \times 10^{-5}$ relative centroid $L_2$ error and $\ge 99.9936\%$ label agreement).
 \end{abstract}
 
-\keywords{Parallel Systems, CUDA, K-Means Clustering, Memory Coalescing, Shared Memory, Warp Shuffle, Roofline Model, Amdahl's Law}
+\begin{CCSXML}
+<ccs2012>
+ <concept>
+  <concept_id>10010147.10010169.10010170</concept_id>
+  <concept_desc>Computing methodologies~Parallel algorithms</concept_desc>
+  <concept_significance>500</concept_significance>
+ </concept>
+ <concept>
+  <concept_id>10010147.10010257.10010258.10010260.10003697</concept_id>
+  <concept_desc>Computing methodologies~Cluster analysis</concept_desc>
+  <concept_significance>300</concept_significance>
+ </concept>
+ <concept>
+  <concept_id>10010520.10010521.10010528.10010534</concept_id>
+  <concept_desc>Computer systems organization~Single instruction, multiple data</concept_desc>
+  <concept_significance>300</concept_significance>
+ </concept>
+</ccs2012>
+\end{CCSXML}
+
+\ccsdesc[500]{Computing methodologies~Parallel algorithms}
+\ccsdesc[300]{Computing methodologies~Cluster analysis}
+\ccsdesc[300]{Computer systems organization~Single instruction, multiple data}
+
+\keywords{CUDA, K-Means Clustering, Memory Coalescing, Shared Memory, Warp Shuffle, Roofline Model, Amdahl's Law}
 
 \maketitle
 
-\section{Introduction \& Motivation}
-K-Means clustering partitions $N$ observation points $X = \{x_0, \dots, x_{N-1}\} \subset \mathbb{R}^D$ into $K$ disjoint clusters defined by centroids $M = \{\mu_0, \dots, \mu_{K-1}\} \subset \mathbb{R}^D$. Over $I$ iterations, Lloyd's algorithm alternates between two phases:
+\section{Introduction and Problem Formulation}
+\label{sec:intro}
+
+K-Means clustering~\cite{macqueen1967some} partitions $N$ points $X = \{x_0, \dots, x_{N-1}\} \subset \mathbb{R}^D$ into $K$ clusters defined by centroids $M = \{\mu_0, \dots, \mu_{K-1}\} \subset \mathbb{R}^D$. Using the iterative alternating descent method formalized by Lloyd~\cite{lloyd1982least}, each iteration $t$ executes two steps:
 
 \begin{enumerate}
-    \item \textbf{Expectation (Assignment Phase):} Each point $i \in [0, N-1]$ independently finds its nearest centroid using squared Euclidean distance:
+    \item \textbf{Assignment:} Each point $i$ selects its nearest centroid by squared Euclidean distance, breaking exact ties deterministically by lowest cluster index $c$:
     \begin{equation}
-        a_i^{(t)} = \arg\min_{c \in \{0, \dots, K-1\}} \sum_{d=0}^{D-1} \left( x_{i,d} - \mu_{c,d}^{(t)} \right)^2
+        \label{eq:assign}
+        a_i^{(t)} = \arg\min_{c \in \{0, \dots, K-1\}} \sum_{d=0}^{D-1} \left( x_{i,d} - \mu_{c,d}^{(t)} \right)^2.
     \end{equation}
-    This step requires $3NKD$ floating-point operations ($1$ subtraction, $1$ multiplication, $1$ addition per coordinate) and exhibits massive data parallelism. Exact ties are broken deterministically by selecting the lowest centroid index $c$.
+    Each coordinate step executes 1 subtraction, 1 multiplication, and 1 addition ($3NKD$ FLOPs total) and has no cross-point data dependencies.
 
-    \item \textbf{Maximization (Centroid Update Phase):} Centroids are recomputed as the arithmetic mean of assigned points:
+    \item \textbf{Centroid Update:} Each centroid moves to the mean of its assigned points; empty clusters keep their previous coordinates to prevent division by zero or \texttt{NaN}s:
     \begin{equation}
-        \mu_{c,d}^{(t+1)} = \frac{1}{|S_c^{(t)}|} \sum_{i \in S_c^{(t)}} x_{i,d}, \quad S_c^{(t)} = \{i : a_i^{(t)} = c\}
+        \label{eq:update}
+        n_c^{(t)} \!=\! \sum_{i=0}^{N-1} \mathbb{I}[a_i^{(t)} \!=\! c], \;\;
+        \mu_{c,d}^{(t+1)} \!=\!
+        \begin{cases}
+            \dfrac{1}{n_c^{(t)}} \sum\limits_{i : a_i^{(t)} = c} x_{i,d}, & n_c^{(t)} \!>\! 0, \\[6pt]
+            \mu_{c,d}^{(t)}, & n_c^{(t)} \!=\! 0.
+        \end{cases}
     \end{equation}
-    If a cluster becomes empty ($|S_c^{(t)}| = 0$), the centroid deterministically retains its previous coordinates, avoiding division-by-zero or \texttt{NaN} propagation.
 \end{enumerate}
 
-The total computational workload per iteration is $F_{\text{iter}} = ND(3K + 1) + KD$ FLOPs. On high-energy physics datasets such as \textbf{UCI SUSY} ($N = 5{,}000{,}000, D = 18$), a 20-iteration run requires over \textbf{17.4 billion FLOPs} and streams through $360\text{ MB}$ of single-precision floating-point data per pass. On a serial CPU, this workload takes considerable execution time, making parallel GPU acceleration essential.
+Across both phases, one iteration executes $F_{\text{iter}}$ floating-point operations over an effective algorithmic data volume of $B_{\text{iter}}$ bytes:
+\begin{equation}
+    \label{eq:flops_bytes}
+    F_{\text{iter}} = N D (3K + 1) + K D, \qquad
+    B_{\text{iter}} = 4 \left( N D + N + K D \right).
+\end{equation}
+We benchmark primarily on the \textbf{UCI SUSY} physics dataset~\cite{baldi2014searching} ($N = 5{,}000{,}000$ simulated collision events, $D = 18$ kinematic features: 8 low-level and 10 high-level). At $K = 32$ and $I = 20$ iterations, clustering SUSY requires $174.6\text{ billion FLOPs}$ ($8.73 \times 10^9$ FLOPs/iter) and processes $380.0\text{ MB}$ of point and assignment data per pass ($360.0\text{ MB}$ of float coordinates).
 
-\section{Serial Baseline \& Profiling Analysis}
+When centroids fit in fast on-chip GPU shared memory, assignment reads each point once ($4D$ bytes) and writes one 4-byte label. Under the Roofline model~\cite{williams2009roofline}, its operational intensity is:
+\begin{equation}
+    \label{eq:ai}
+    \text{AI}_{\text{assign}} = \frac{3 N K D}{4 N D + 4 N} = \frac{3 K D}{4(D + 1)}\text{ FLOP/byte}.
+\end{equation}
+For SUSY ($D = 18$), $\text{AI}_{\text{assign}} \approx 0.7105 K\text{ FLOP/byte}$. Because operational intensity scales linearly with $K$, K-Means crosses from the memory-bandwidth-bound regime (low $K$) across the hardware ridge point into the compute-bound regime (large $K$).
 
-\subsection{Compiler-Optimized Serial C11 Baseline}
-Following disciplined high-performance computing principles, we constructed a fair, compiler-optimized serial reference executable (\texttt{kmeans\_seq}) written strictly in \textbf{ISO C11}. The program was compiled using \texttt{gcc -O3 -std=c11 -D\_POSIX\_C\_SOURCE=200809L -march=native -Wall -Wextra}. All memory buffers are 64-byte aligned via \texttt{posix\_memalign} to maximize L1 cache-line locality ($64\text{ bytes} = 16\text{ floats}$) and facilitate AVX2 auto-vectorization. Execution timings were captured using high-resolution \texttt{CLOCK\_MONOTONIC} system timers.
+\section{Serial Baseline and Profiling}
+\label{sec:baseline}
 
-\subsection{Profiler Audit \& Hot Spot Confirmation}
-To prevent ``optimizing blind,'' we compiled a dedicated instrumented binary (\texttt{kmeans\_seq\_prof}) with \texttt{-pg -fno-inline} and profiled execution on 1,000,000 SUSY points ($K=32, I=10$) using GNU \texttt{gprof}.
+\subsection{Pure ISO C11 Reference Implementation}
+We built a tuned single-threaded serial reference (\texttt{kmeans\_seq}) in strict ISO C11 (zero C++, zero \texttt{-ffast-math}) using \texttt{gcc -O3} with \texttt{-std=c11} and \texttt{-march=native}. Point data uses row-major Array-of-Structures (AoS) layout (\texttt{points\_aos}) aligned to 64-byte boundaries via \texttt{posix\_memalign}. Contiguous $D$-element reads fit L1 cache lines and let GCC vectorize the inner loop with AVX2. Marking both the CPU assignment and update kernels in \texttt{include/verify.h} as \texttt{noinline} prevents inlining distortion during monotonic wall-clock timing and \texttt{gprof} profiling.
 
-The profiling data demonstrates that \textbf{97.13\%} of total CPU runtime is consumed exclusively by distance evaluations inside \texttt{kmeans\_cpu\_assign} ($5.42\text{ s}$ out of $5.58\text{ s}$). Centroid updates consume only \textbf{2.15\%}, and input validation accounts for \textbf{0.72\%}.
+\subsection{Hot Spot Confirmation and Amdahl's Law}
+To locate where runtime goes before writing CUDA code, we built a profiled binary (\texttt{kmeans\_seq\_prof} using \texttt{-pg -fno-inline}) and ran $N = 1{,}000{,}000$ SUSY points ($D = 18, K = 32, I = 10$, 1 warmup + 1 timed call = 20 calls per kernel). Table~\ref{tab:gprof} lists both \texttt{gprof} flat results and uninstrumented \texttt{-O3} timings.
 
-\subsection{Amdahl's Law Implications}
-While distance evaluation is embarrassingly parallel, Amdahl's Law dictates that serial fractions and data transfer overheads limit scaling. Specifically, if centroid updates and per-iteration device-to-host transfers remain on the CPU, a $2.87\%$ unparallelized portion caps theoretical maximum speedup at $S_{\max} = 1 / 0.0287 \approx 34.8\times$. To achieve true GPU scalability, both distance assignment and centroid reduction must execute fully on the device.
-
-\section{Parallel CUDA Architecture}
-
-We designed and evaluated three progressive CUDA implementations to isolate the architectural benefits of memory coalescing, shared-memory caching, and on-device reductions.
-
-\subsection{Stage 1: Naive Baseline (\texttt{kmeans\_cuda\_naive})}
-Stage 1 maps each point $i \in [0, N-1]$ to a single CUDA thread in a 1D grid. Points are stored in standard row-major Array-of-Structures (AoS) format:
-\begin{itemize}
-    \item \textbf{Memory Stride:} Adjacent threads $i$ and $i+1$ in a 32-thread warp access \texttt{points\_aos[i * D + d]} separated by $4D = 72\text{ bytes}$ for SUSY ($D=18$). This strided access prevents hardware coalescing, requiring 32 separate DRAM memory transactions per dimension.
-    \item \textbf{Communication Bottleneck:} Assignments ($4N$ bytes) are transferred D2H across PCIe every iteration, updated on the host CPU, and new centroids ($4KD$ bytes) are transferred H2D back to the device.
-\end{itemize}
-
-\subsection{Stage 2: Padded SoA \& Shared Memory (\texttt{kmeans\_cuda\_shmem})}
-Stage 2 eliminates both DRAM transaction divergence and global centroid load contention:
-\begin{itemize}
-    \item \textbf{128-Float Padded Structure-of-Arrays (SoA):} Stride is defined as $N_{\text{pad}} = \lceil N / 128 \rceil \times 128$ floats ($512\text{ bytes}$). Point coordinate $x_{i,d}$ resides at \texttt{points\_soa[d * N\_pad + i]}. Consecutive threads access consecutive 4-byte floats, enabling 100\% coalesced 128-byte warp memory transactions.
-    \item \textbf{Tiled Shared-Memory Centroid Broadcast:} Centroids are cooperatively staged into high-speed on-chip shared memory (\texttt{extern \_\_shared\_\_ float s\_centroids[]}). When warp lanes simultaneously evaluate distances against centroid coordinates, the shared memory controller broadcasts the single float across all 32 lanes with \textbf{zero bank conflicts}.
-    \item \textbf{48 KB Tiling Cliff Handling:} On Pascal GP102 ($48\text{ KB}$ shared memory per thread block = 12,288 floats), the kernel calculates $k_{\text{tile}} = \lfloor 12{,}288 / D \rfloor$. For SUSY ($D=18$), $k_{\text{tile}} = 682$. Configurations with $K \le 512$ fit in a single tile, while $K=1024$ triggers an automatic 2-pass tile loop.
-\end{itemize}
-
-\subsection{Stage 3: Vectorized \texttt{float4} \& Full On-Device Reduction (\texttt{kmeans\_cuda\_device})}
-Stage 3 eliminates all host-device synchronization barriers and maximizes computational density:
-\begin{itemize}
-    \item \textbf{Thread Coarsening with Vectorized \texttt{float4} Loads:} Each thread processes 4 consecutive points (\texttt{base\_i = tid * 4 + \{0, 1, 2, 3\}}) using 128-bit \texttt{float4} loads (\texttt{LDG.E.128}). Because $N_{\text{pad}}$ is a multiple of 128, every row pointer is guaranteed 16-byte aligned. Each broadcast centroid coordinate $\mu_{c,d}$ is loaded once from shared memory and reused across 4 register accumulators, cutting shared memory read traffic by \textbf{$4\times$}.
-    \item \textbf{Two-Tier On-Device Centroid Reduction:}
-    \begin{itemize}
-        \item \emph{Path A (Block-Private Shared Memory):} For $K \times D + K \le 6{,}144$ floats ($\le 24\text{ KB}$), threads accumulate coordinates into block-private shared memory via \texttt{atomicAdd}, then cooperatively flush non-zero sums to global memory. This cuts global atomic collisions by orders of magnitude.
-        \item \emph{Path B (Direct Global Atomics):} For $K > 323$, the kernel automatically routes accumulations directly to global atomic buffers.
-    \end{itemize}
-    \item \textbf{Warp-Shuffle Convergence Reduction:} Centroid normalization launches a 1D grid over $K \times D$ elements. To evaluate early convergence ($\sum \|\Delta \mu_c\|^2 \le \text{tol}^2$), threads perform warp-level reductions using \texttt{\_\_shfl\_down\_sync(0xffffffffu, val, offset)}. Lane 0 executes a single atomic addition, reducing global atomic traffic by \textbf{$32\times$}.
-    \item \textbf{Zero Per-Iteration PCIe Transfers:} Device buffers remain persistent across all iterations, reducing per-iteration transfer time to \textbf{$0.000\text{ ms}$}.
-\end{itemize}
-
-\section{Experimental Setup}
-
-All benchmark trials were conducted on a dedicated high-performance Linux workstation running Ubuntu 24.04 LTS under WSL2 with direct GPU passthrough:
-
-\begin{table}[h]
-\centering
-\caption{System Architectural Parameters}
-\label{tab:hardware}
-\begin{tabular}{lcc}
-\toprule
-\textbf{Parameter} & \textbf{Intel Core i5-9600K} & \textbf{NVIDIA GTX 1080 Ti} \\
-\midrule
-Cores / SMs & 6 Cores / 6 Threads & 28 SMs / 3,584 Cores \\
-Clock Frequency & 3.70 GHz (Base) & 1.582 GHz (Boost) \\
-Peak FP32 Compute & 128.0 GFLOP/s (1C) & 11,340 GFLOP/s \\
-Peak Bandwidth & 41.6 GB/s & 484.0 GB/s \\
-Fast Cache / SMEM & 32 KB L1d, 9 MB L3 & 48 KB / block, 2.75 MB L2 \\
-Interconnect & System Bus & PCIe 3.0 x16 ($\approx 12.5$ GB/s) \\
-Ridge Point & 3.08 FLOP/byte & 23.43 FLOP/byte \\
-\bottomrule
-\end{tabular}
+\begin{table}[t]
+  \centering
+  \small
+  \setlength{\tabcolsep}{4pt}
+  \caption{Serial CPU Profile on UCI SUSY ($N=1\text{M}, D=18, K=32, I=10$)}
+  \label{tab:gprof}
+  \begin{tabular}{lrrrr}
+    \toprule
+    \textbf{Function} & \textbf{\texttt{gprof}} & \textbf{\texttt{gprof} \%} & \textbf{-O3 (ms)} & \textbf{Share} \\
+    \midrule
+    \texttt{kmeans\_cpu\_assign} & 5.42 s & 97.13\% & 2,667.93 & 97.9\% \\
+    \texttt{kmeans\_cpu\_update} & 0.12 s & 2.15\%  & 57.57    & 2.1\%  \\
+    \texttt{validate\_dataset}   & 0.04 s & 0.72\%  & ---      & ---    \\
+    \textbf{Total Compute}       & \textbf{5.58 s} & \textbf{100.00\%} & \textbf{2,725.50} & \textbf{100.0\%} \\
+    \bottomrule
+  \end{tabular}
 \end{table}
 
-\section{Results \& Scaling Analysis}
+Distance assignment consumes \textbf{97.13\%} of profiled CPU runtime (\textbf{97.9\%} of \texttt{-O3} compute time, at $6.406\text{ GFLOP/s}$). Amdahl's Law~\cite{amdahl1967validity} bounds total speedup by the unparallelized fraction: if centroid updates ($2.15\%$) and validation ($0.72\%$) remain serial on the host alongside PCIe transfers, speedup cannot exceed $1 / 0.0287 \approx 34.8\times$ regardless of kernel speed. We therefore move from partial offloading to full on-device execution across three CUDA stages.
 
-\subsection{Problem Size Scaling ($N$)}
-On UCI SUSY ($D=18, K=32, I=20$), Stage 3 achieves strong speedup scaling across problem sizes:
+\section{Progressive CUDA Design}
+\label{sec:arch}
+
+A shared C11 driver (\texttt{src/main\_cuda.c}) calls three C-style CUDA backends through \texttt{kmeans\_cuda.h} using \texttt{extern "C"} linkage. Table~\ref{tab:stages} summarizes how each stage addresses the next bottleneck.
+
+\begin{table*}[t]
+  \centering
+  \small
+  \setlength{\tabcolsep}{5pt}
+  \caption{Progression from Tuned Serial C11 Reference through Three CUDA Optimization Stages}
+  \label{tab:stages}
+  \begin{tabular}{lp{2.5cm}p{3.6cm}p{3.8cm}p{3.6cm}}
+    \toprule
+    \textbf{Binary} & \textbf{Memory Layout} & \textbf{Assignment Kernel} & \textbf{Centroid Update \& Transfers} & \textbf{Target Bottleneck} \\
+    \midrule
+    \texttt{kmeans\_seq} & AoS (64 B aligned) & 1 CPU core (AVX2 loop) & Serial CPU accumulation & Tuned serial baseline ($T_1$) \\
+    \texttt{cuda\_naive} & AoS (device DRAM) & 1 thread/pt; global centroids & D2H $\to$ CPU update $\to$ H2D & Offloads 97.9\% distance work \\
+    \texttt{cuda\_shmem} & 128-float Padded SoA & 1 thread/pt; tiled shmem broadcast & D2H $\to$ CPU update $\to$ H2D & Coalesced SoA + 0-bank SMEM \\
+    \texttt{cuda\_device} & 128-float Padded SoA & \texttt{float4} 4-pt coarsened + SMEM & GPU atomics + warp shuffle & Removes PCIe sync \& CPU stall \\
+    \bottomrule
+  \end{tabular}
+\end{table*}
+
+\subsection{Stage 1: Naive AoS Offload (\texttt{cuda\_naive})}
+Stage 1 launches one thread per point over row-major AoS points and reads centroids directly from global memory. Each iteration copies \texttt{d\_assignments} ($4N$ bytes) to the host, runs the CPU update function, and copies updated centroids ($4KD$ bytes) back to the GPU. Two issues throttle speed: adjacent warp threads read dimension $d$ with a $4D = 72\text{-byte}$ stride (causing uncoalesced DRAM reads), and per-iteration PCIe copies plus CPU updates stall the GPU.
+
+\subsection{Stage 2: 128-Float Padded SoA and Tiled Shared Memory (\texttt{cuda\_shmem})}
+Stage 2 keeps the same host update and PCIe copies as Stage 1 so timing differences isolate assignment-kernel gains:
 \begin{itemize}
-    \item At $N=100{,}000$, GPU latency is $18.41\text{ ms}$ ($14.80\times$ speedup over serial CPU).
-    \item At $N=1{,}000{,}000$, Stage 3 latency drops to $82.47\text{ ms}$ ($33.10\times$ speedup, $211.7\text{ GFLOP/s}$).
-    \item At $N=5{,}000{,}000$, full GPU grid saturation delivers over \textbf{69x speedup} against the single-core CPU reference, decisively beating the theoretical $6\times$ multicore CPU bound.
+    \item \textbf{Coalesced Padded SoA:} During setup, the host transposes points into column-major SoA with padded stride $N_{\text{pad}} = \lceil N / 128 \rceil \times 128$, placing $x_{i,d}$ at index \texttt{d * N\_pad + i} and zero-filling $[N, N_{\text{pad}}-1]$. Adjacent warp lanes read contiguous 4-byte floats in aligned 128-byte DRAM transactions.
+    \item \textbf{Shared-Memory Broadcast and 48 KB Tiling:} Blocks stage centroids in dynamic shared memory. Since every lane reads \texttt{mu[d]} together, hardware broadcasts one float with zero bank conflicts. Pascal caps shared memory at $48\text{ KB}$ ($12{,}288$ floats per block), yielding a tile width of $k_{\text{tile}} = \min(K, \lfloor 12{,}288 / D \rfloor)$ centroids ($682$ for SUSY, $D=18$); this runs $K \le 512$ in one pass and $K = 1024$ in two.
 \end{itemize}
 
-\subsection{Execution Breakdown \& Bottleneck Removal}
-Profiling per-iteration phase timings proves that:
-\begin{enumerate}
-    \item Stage 1 is bottlenecked by uncoalesced memory reads ($401.5\text{ ms}$ assignment time).
-    \item Stage 2 reduces assignment time to $63.3\text{ ms}$ ($6.34\times$ kernel speedup), but is throttled by host updates ($50.4\text{ ms}$) and PCIe transfers ($6.9\text{ ms}$).
-    \item Stage 3 eliminates PCIe transfers completely ($0.0\text{ ms}$) and accelerates reduction to $5.68\text{ ms}$ on-device ($10\times$ faster than host CPU).
-\end{enumerate}
+\subsection{Stage 3: Vectorized \texttt{float4} and On-Device Reduction (\texttt{cuda\_device})}
+Stage 3 moves assignment and centroid reduction onto the GPU, removing per-iteration PCIe traffic:
+\begin{itemize}
+    \item \textbf{\texttt{float4} Thread Coarsening:} Launching $N_{\text{pad}} / 4$ threads lets each thread load four points via one 128-bit \texttt{float4} load (\texttt{LDG.E.128}, 16-byte aligned by 128-float padding) and reuse each centroid float across four register accumulators (Listing~\ref{lst:float4}), cutting shared-memory reads by $4\times$. Tail stores guard \texttt{base\_i + r < N}.
+\end{itemize}
 
-\subsection{Cluster Count $K$ Scaling \& Roofline}
-Sweeping $K \in [8, 1024]$ exposes the memory-to-compute boundary at $K \approx 33$ ($23.4\text{ FLOP/byte}$), as predicted by the empirical Roofline model. Beyond $K=33$, compute throughput scales up to \textbf{249.9 GFLOP/s}. At $K=1024$, multi-pass shared-memory tiling sustains high performance without register spilling.
+\begin{lstlisting}[caption={Stage 3 \texttt{float4} load and 4-way register reuse in \texttt{assign\_opt\_float4\_kernel}.},label={lst:float4}]
+const float4 *row = (const float4 *)(points_soa + (size_t)d * N_pad);
+float4 pt = row[tid];
+float mu_d = mu[d];
+float d0 = pt.x - mu_d; dist0 += d0 * d0;
+float d1 = pt.y - mu_d; dist1 += d1 * d1;
+float d2 = pt.z - mu_d; dist2 += d2 * d2;
+float d3 = pt.w - mu_d; dist3 += d3 * d3;
+\end{lstlisting}
 
-\section{Conclusion}
-By systematically addressing DRAM coalescing, on-chip shared-memory broadcasts, and on-device reductions, we accelerated K-Means clustering on the GTX 1080 Ti by up to \textbf{69.3x} over a compiler-optimized serial baseline. Future work includes formulating Euclidean distance via dense matrix multiplication (GEMM) to leverage Tensor Cores and scaling across multi-node GPU clusters with MPI.
+\begin{itemize}
+    \item \textbf{Two-Tier On-Device Accumulation:} When $K \cdot D + K \le 6{,}144$ floats ($24\text{ KB}$, or $K \le 323$ for SUSY), Path A accumulates counts and sums in block-private shared memory (\texttt{s\_sums}, \texttt{s\_counts}) via \texttt{atomicAdd} and flushes non-zero entries globally. Above $6{,}144$ floats ($K \in \{512, 1024\}$), Path B writes directly to global atomic buffers.
+    \item \textbf{Warp-Shuffle Normalization and Async Streams:} The update kernel normalizes non-empty centroids in place. Under early stopping, warps sum squared centroid shifts with warp-shuffle down reductions (Listing~\ref{lst:shfl}) so only lane 0 emits a global \texttt{atomicAdd} ($32\times$ fewer global atomics). Setup uses pinned host memory (\texttt{cudaHostAlloc}) on an explicit CUDA stream, yielding $0.000\text{ ms}$ per-iteration PCIe transfer time during fixed-iteration sweeps.
+    \item \textbf{IEEE-754 Parity:} Default CUDA FMA contraction initially shifted trajectories slightly over 20 iterations (relative $L_2$ error $3.23 \times 10^{-4}$). Compiling with \texttt{--fmad=false} restores C11 rounding parity, and \texttt{static} device kernels prevent C++ name mangling across the C11 link boundary.
+\end{itemize}
+
+\begin{lstlisting}[caption={Pascal-safe warp-shuffle convergence sum in \texttt{kmeans\_cuda\_device.cu}.},label={lst:shfl}]
+__device__ __forceinline__ float warp_reduce_sum_f32(float val) {
+    for (int offset = 16; offset > 0; offset >>= 1)
+        val += __shfl_down_sync(0xffffffffu, val, offset);
+    return val;
+}
+\end{lstlisting}
+
+\section{Experimental Setup and Verification}
+\label{sec:setup}
+
+All benchmarks ran under WSL2 (Ubuntu 24.04.1 LTS) with direct GPU passthrough. Host C11 code compiles with \texttt{gcc} 13.3.0 using \texttt{-O3}, \texttt{-std=c11}, and \texttt{-march=native}; GPU kernels compile with \texttt{nvcc} 12.0.140 using \texttt{-O3}, \texttt{-arch=sm\_61}, and \texttt{--fmad=false} (driver 560.94). Table~\ref{tab:hardware} lists system specs and Roofline bounds~\cite{williams2009roofline}.
+
+\begin{table}[t]
+  \centering
+  \footnotesize
+  \setlength{\tabcolsep}{3pt}
+  \caption{Hardware Specifications and Roofline Limits}
+  \label{tab:hardware}
+  \begin{tabular}{lcc}
+    \toprule
+    \textbf{Parameter} & \textbf{Core i5-9600K} & \textbf{GTX 1080 Ti} \\
+    \midrule
+    Architecture & Coffee Lake (x86\_64) & Pascal GP102 (\texttt{sm\_61}) \\
+    Execution Units & 6 Cores / 6 Threads & 28 SMs / 3,584 Cores \\
+    Clock Frequency & 3.70 GHz Base & 1.582 GHz Boost \\
+    Peak FP32 Compute & 128.0 GF/s (1-Core) & 11,340 GF/s \\
+    Peak Memory BW & 41.6 GB/s (DDR4) & 484.0 GB/s (352-bit) \\
+    On-Chip Cache & 32K L1d, 256K L2, 9M L3 & 48K SMEM/Blk, 2.75M L2 \\
+    Roofline Ridge & 3.08 FLOP/byte & 23.43 FLOP/byte \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+We test UCI SUSY~\cite{baldi2014searching} (converted into a $360{,}000{,}016$-byte FP32 binary via \texttt{csv\_to\_bin}) plus synthetic SplitMix64 Gaussian mixtures for $D \in \{8,16,32,64\}$ and $N = 10\text{M}$ (\texttt{seed = 42}). Each run performs 1 warmup and 5 timed trials (0/3 trials for serial runs at $N \ge 2.5\text{M}$, 2 trials in Suite D), reporting medians via \texttt{qsort}. GPU phases use \texttt{cudaEventElapsedTime} and host phases use \texttt{CLOCK\_MONOTONIC}, isolating file I/O (\texttt{io\_ms}) and AoS$\to$SoA + H2D setup (\texttt{setup\_ms}) from iteration compute time. Because \texttt{nvprof} CUPTI counters fail under WSL2 on Pascal (signal 139), analysis uses phase timers and analytical bandwidth.
+
+Eight automated test groups (\texttt{tests/\allowbreak run\_tests.sh}) and a 5M-point SUSY gate validate parity against \texttt{kmeans\_seq} (requiring relative $L_2 \le 10^{-4}$ and label match $\ge 99.99\%$). Table~\ref{tab:verify} lists all test groups. On the 5M SUSY gate, Stage 3 finishes in $823.53$ ms at $212.01$ GFLOP/s, reaching a relative $L_2$ error of $3.030 \times 10^{-5}$ ($1.954 \times 10^{-4}$ max abs) and \textbf{99.9936\%} label parity; the $0.0064\%$ gap comes from non-associative parallel FP32 \texttt{atomicAdd} ordering.
+
+\begin{table}[t]
+  \centering
+  \footnotesize
+  \setlength{\tabcolsep}{3pt}
+  \caption{Automated Correctness and Verification Summary}
+  \label{tab:verify}
+  \begin{tabular}{llp{3.15cm}}
+    \toprule
+    \textbf{Test} & \textbf{Scope} & \textbf{Outcome \& Verified Metrics} \\
+    \midrule
+    \texttt{T1} & $1024, D=8, K=4$ & PASS; \texttt{naive}/\texttt{shmem} $L_2=0.0$; \texttt{device} $2.93\times 10^{-7}$, 100.00\% \\
+    \texttt{T2} & $65536, D=18, K=32$ & PASS; all 3 CUDA stages pass \\
+    \texttt{T3} & $16384, D=18, K=1024$ & PASS; 2-pass tiling + Path B \\
+    \texttt{T4} & $10007, D=13, K=7$ & PASS; prime sizes, \texttt{float4} mask \\
+    \texttt{T5} & Empty ($K=4$) & PASS; zero \texttt{NaN}s, retention ok \\
+    \texttt{T6} & Equidistant ($K=2$) & PASS; lowest-index ties \\
+    \texttt{T7} & Early-stop ($I=100$) & PASS; warp-shuffle parity \\
+    \texttt{T8} & 5 bad inputs & PASS; exit codes 1, 2, 3 \\
+    \textbf{5M} & SUSY $5\text{M}, K=32$ & \textbf{PASS}; rel $L_2=3.03\times 10^{-5}$, \textbf{99.9936\%} \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\section{Results and Performance Analysis}
+\label{sec:results}
+
+\subsection{Strong Scaling Across Problem Size \texorpdfstring{$N$}{N}}
+Table~\ref{tab:n_scaling} and Figure~\ref{fig:speedup_n} compare all implementations from $N = 100\text{K}$ to $5\text{M}$ on UCI SUSY ($D=18, K=32, I=20, \text{block\_size}=256$). Serial CPU throughput holds steady at $6.34$--$6.45\text{ GFLOP/s}$ ($27.15\text{ s}$ at $N=5\text{M}$). Stage 1 scales from $5.27\times$ to $8.97\times$ as larger grids hide uncoalesced DRAM latency. Stage 2 jumps to $19.52\times$--$22.17\times$ via SoA coalescing and shared-memory broadcasts, then flattens behind CPU reductions. Stage 3 removes host synchronization and reaches \textbf{36.02$\times$} compute speedup at $N=1\text{M}$ ($150.35\text{ ms}$) and \textbf{33.06$\times$} at $N=5\text{M}$ ($821.46\text{ ms}$; $783.04\text{ ms}$ / $34.68\times$ in Suite C1 and $679.49\text{ ms}$ / \textbf{39.96$\times$} in Suite E1). Including one-time host transpose and H2D transfer (\texttt{setup\_ms}), 20-iteration end-to-end speedup is \textbf{20.54$\times$}--\textbf{21.54$\times$}---still exceeding an ideal $6\times$ multicore i5-9600K bound by $3.4\times$ end-to-end ($5.5\times$--$6.7\times$ compute-only).
+
+\begin{table*}[t]
+  \centering
+  \small
+  \setlength{\tabcolsep}{4.2pt}
+  \caption{Suite B Strong Scaling on UCI SUSY ($D=18, K=32, I=20, \text{bs}=256$). Comp and E2E Speedups Compare Against \texttt{kmeans\_seq}; E2E Includes \texttt{setup\_ms}.}
+  \label{tab:n_scaling}
+  \begin{tabular}{rrrrrrrrrrrrr}
+    \toprule
+    \textbf{$N$} & \multicolumn{2}{c}{\textbf{Serial C11 (\texttt{seq})}} & \multicolumn{2}{c}{\textbf{Stage 1 (\texttt{naive})}} & \multicolumn{3}{c}{\textbf{Stage 2 (\texttt{shmem})}} & \multicolumn{5}{c}{\textbf{Stage 3 (\texttt{device})}} \\
+    \cmidrule(lr){2-3} \cmidrule(lr){4-5} \cmidrule(lr){6-8} \cmidrule(lr){9-13}
+    & Time (ms) & GF/s & Time (ms) & Speedup & Time (ms) & GF/s & Speedup & Setup (ms) & Comp (ms) & GF/s & Comp Spd & E2E Spd \\
+    \midrule
+    100,000   & 551.25    & 6.34 & 104.51   & 5.27$\times$ & 24.86    & 140.46 & 22.17$\times$ & 10.82  & 18.07  & 193.28 & 30.51$\times$ & 19.09$\times$ \\
+    500,000   & 2,735.84  & 6.38 & 526.77   & 5.19$\times$ & 138.09   & 126.44 & 19.81$\times$ & 50.73  & 85.67  & 203.82 & 31.94$\times$ & 20.07$\times$ \\
+    1,000,000 & 5,415.62  & 6.45 & 857.16   & 6.32$\times$ & 277.42   & 125.88 & 19.52$\times$ & 102.24 & 150.35 & 232.26 & \textbf{36.02$\times$} & \textbf{21.45$\times$} \\
+    2,500,000 & 13,540.56 & 6.45 & 1,700.44 & 7.96$\times$ & 639.85   & 136.44 & 21.16$\times$ & 247.32 & 381.38 & 228.90 & 35.50$\times$ & \textbf{21.54$\times$} \\
+    5,000,000 & 27,154.64 & 6.43 & 3,028.52 & 8.97$\times$ & 1,298.03 & 134.51 & 20.92$\times$ & 501.58 & 821.46 & 212.55 & 33.06$\times$ & 20.54$\times$ \\
+    \bottomrule
+  \end{tabular}
+\end{table*}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{speedup_vs_n.pdf}
+  \caption{Speedup over \texttt{kmeans\_seq} across UCI SUSY sizes $N \in [10^5, 5\times 10^6]$ ($D=18, K=32, I=20$).}
+  \label{fig:speedup_n}
+  \Description{Log-x line chart of speedup versus N showing Stage 1 (5.2x to 9.0x), Stage 2 (19.5x to 22.2x), Stage 3 Compute (30.5x to 36.0x), Stage 3 End-to-End (19.1x to 21.5x), and the dashed 6x CPU upper bound.}
+\end{figure}
+
+\subsection{SM Saturation, L2 Cache Effect, and 10M Stress Test}
+Sweeping $N$ from $7{,}168$ to $5{,}000{,}000$ in Suite C (Figure~\ref{fig:saturation}) exposes how Stage 3 saturates GP102. At $N = 7{,}168$, 4-point coarsening spawns only $1{,}792$ threads (7 blocks of 256), leaving 21 of 28 SMs idle ($66.08\text{ GFLOP/s}$). At $N = 28{,}672$, 28 blocks fill every SM while the $2.06\text{ MB}$ working set fits inside the $2.75\text{ MB}$ L2 cache, peaking at \textbf{253.84 GFLOP/s} ($145.40\text{ M pts/s}$). Larger grids spill from L2 to GDDR5X and hold steady at $208$--$223\text{ GFLOP/s}$. On synthetic $N = 10{,}000{,}000$ points, \texttt{cuda\_device} finishes 20 iterations in $1{,}592.40\text{ ms}$ ($219.29\text{ GFLOP/s}$), beating \texttt{cuda\_naive} ($5{,}605.03\text{ ms}$) by $3.52\times$ and \texttt{cuda\_shmem} ($2{,}665.88\text{ ms}$) by $1.67\times$.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{gpu_saturation.pdf}
+  \caption{Stage 3 throughput across SM waves on GTX 1080 Ti (28 SMs, 256 threads/block).}
+  \label{fig:saturation}
+  \Description{Dual-axis semi-log plot of Stage 3 GFLOP/s and Million Points/s versus N peaking at 253.8 GFLOP/s at N=28,672 and holding 208 to 223 GFLOP/s up to N=5M.}
+\end{figure}
+
+\subsection{Phase Breakdown and Bottleneck Removal}
+Figure~\ref{fig:breakdown} and Table~\ref{tab:prof_audit} show why each stage improves total runtime. Moving from Stage 1 to Stage 2 cuts 1M assignment time by \textbf{4.67$\times$} in Suite B (\textbf{4.58$\times$} in the 10-iteration audit, \textbf{8.20$\times$} at $N=100\text{K}$). Once assignment drops, host updates and PCIe transfers consume \textbf{44.1\%} of Stage 2 runtime at $N=1\text{M}$ ($55.6\%$ at $N=100\text{K}$), matching our Amdahl's Law prediction. Stage 3 cuts update time at $N=5\text{M}$ from $514.49\text{ ms}$ to $45.45\text{ ms}$ (\textbf{11.32$\times$} faster; $9.77\times$ at $N=1\text{M}$) and eliminates per-iteration PCIe traffic, lifting 10-iteration speedup to \textbf{38.99$\times$} ($249.93\text{ GFLOP/s}$).
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=0.86\textwidth]{time_breakdown.pdf}
+  \caption{Per-iteration execution breakdown across CUDA stages on UCI SUSY ($D=18, K=32, I=20$). Bar heights sum independent per-phase 5-trial medians, differing slightly from total-compute medians in Table~\ref{tab:n_scaling}.}
+  \label{fig:breakdown}
+  \Description{Stacked bar charts for N=1M and N=5M showing Stage 1 assignment dominance, Stage 2 CPU update and PCIe bottleneck, and Stage 3 shrinking updates with zero PCIe bar.}
+\end{figure*}
+
+\begin{table}[t]
+  \centering
+  \small
+  \setlength{\tabcolsep}{3.5pt}
+  \caption{10-Iteration Profiler Audit ($N=1\text{M}, D=18, K=32, I=10$)}
+  \label{tab:prof_audit}
+  \begin{tabular}{lrrrrrr}
+    \toprule
+    \textbf{Impl} & \textbf{Assign} & \textbf{Update} & \textbf{Xfer} & \textbf{Total} & \textbf{GF/s} & \textbf{Speedup} \\
+    & (ms) & (ms) & (ms) & (ms) & & \\
+    \midrule
+    \texttt{seq}    & 2,665.57 & 58.29 & 0.00 & 2,723.85 & 6.41   & 1.00$\times$ \\
+    \texttt{naive}  & 339.13   & 52.93 & 7.80 & 399.87   & 43.66  & 6.81$\times$ \\
+    \texttt{shmem}  & 74.10    & 52.53 & 6.66 & 133.29   & 131.00 & 20.44$\times$ \\
+    \texttt{device} & 64.12    & 5.75  & 0.00 & 69.86    & 249.93 & \textbf{38.99$\times$} \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{Cluster Count \texorpdfstring{$K$}{K} Scaling and Roofline Placement}
+Sweeping $K \in [8, 1024]$ (Table~\ref{tab:k_sweep}, Figure~\ref{fig:k_scaling}, Figure~\ref{fig:roofline}) exercises three regime boundaries:
+\begin{itemize}
+    \item \textbf{Bandwidth-to-Compute Transition ($K \approx 33$):} At $K=8$ ($\text{AI}=5.68\text{ FLOP/B}$), Stage 3 reaches $28.47\text{ GB/s}$ effective algorithmic bandwidth ($168.58\text{ GFLOP/s}$). Past the GP102 ridge point ($23.43\text{ FLOP/B}$), AI climbs to $727.58\text{ FLOP/B}$ at $K=1024$, placing Stage 3 above the single-core CPU ceiling ($128\text{ GFLOP/s}$) at all $K$.
+    \item \textbf{High-$K$ Inflection ($K \ge 256$):} \texttt{cuda\_shmem} peaks at $K=256$ ($422.85\text{ GFLOP/s}$) before dropping at $K=512$, while \texttt{cuda\_device} jumps from $267.29\text{ GFLOP/s}$ ($K=256$) to \textbf{560.10 GFLOP/s} at $K=512$ ($49.40\text{ ms/iter}$, faster wall time than $K=256$). Without CUPTI hardware counters on WSL2, we infer this jump stems from GPU Boost clock ramping and SM occupancy changes as Stage 3 leaves 19 KB shared-memory atomics (Path A) for zero-SMEM global atomics (Path B, $K > 323$).
+    \item \textbf{48 KB Tiling Cliff ($K = 1024 > 682$):} Crossing $K=682$ triggers two-pass centroid tiling ($682+342$). Register reuse over \texttt{float4} keeps performance smooth, peaking at \textbf{584.39 GFLOP/s} ($2.05\times$ over Stage 2, $11.61\times$ over Stage 1). Performance sits below the $11{,}340\text{ GFLOP/s}$ hardware peak due to shared-memory load latency and serial accumulation over $D$.
+\end{itemize}
+
+\begin{table}[t]
+  \centering
+  \small
+  \setlength{\tabcolsep}{3.2pt}
+  \caption{Suite D Cluster Count $K$ Sweep ($N=1\text{M}, D=18, I=20$)}
+  \label{tab:k_sweep}
+  \begin{tabular}{rrrrrrrr}
+    \toprule
+    \textbf{$K$} & \textbf{AI} & \multicolumn{2}{c}{\textbf{\texttt{seq}}} & \multicolumn{2}{c}{\textbf{\texttt{shmem}}} & \multicolumn{2}{c}{\textbf{\texttt{device}}} \\
+    \cmidrule(lr){3-4} \cmidrule(lr){5-6} \cmidrule(lr){7-8}
+    & (F/B) & ms/iter & GF/s & ms/iter & GF/s & ms/iter & GF/s \\
+    \midrule
+    8    & 5.68   & 79.27    & 5.68 & 7.59   & 59.25  & 2.67  & 168.58 \\
+    16   & 11.37  & 142.93   & 6.17 & 10.35  & 85.20  & 4.57  & 193.05 \\
+    32   & 22.74  & 273.74   & 6.38 & 13.80  & 126.56 & 7.66  & 228.08 \\
+    64   & 45.47  & 533.41   & 6.51 & 21.54  & 161.30 & 15.74 & 220.73 \\
+    128  & 90.95  & 1,058.55 & 6.55 & 35.93  & 192.87 & 30.32 & 228.57 \\
+    256  & 181.89 & 2,058.07 & 6.73 & 32.74  & 422.85 & 51.79 & 267.29 \\
+    512  & 363.79 & ---      & ---  & 101.29 & 273.13 & 49.40 & \textbf{560.10} \\
+    1024 & 727.58 & ---      & ---  & 193.69 & 285.58 & 94.65 & \textbf{584.39} \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=0.86\textwidth]{scaling_vs_k.pdf}
+  \caption{Iteration latency and compute throughput vs.\ cluster count $K \in [8, 1024]$ ($N=1\text{M}, D=18, I=20$), marking the Roofline ridge ($K \approx 33$), Path A/B switch ($K = 323$), and 48 KB cliff ($K = 682$).}
+  \label{fig:k_scaling}
+  \Description{Two-panel log-x plot across K from 8 to 1024 showing ms/iter and GFLOP/s, with Stage 3 reaching 584.4 GFLOP/s at K=1024.}
+\end{figure*}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.86\linewidth]{roofline.pdf}
+  \caption{Empirical Roofline placement across $K = 8$ to $1024$ against single-core i5-9600K and GTX 1080 Ti ceilings.}
+  \label{fig:roofline}
+  \Description{Log-log Roofline plot with i5-9600K ceiling (41.6 GB/s, 128 GFLOP/s) and GTX 1080 Ti ceiling (484 GB/s, 11,340 GFLOP/s), plotting measured points across AI 5.68 to 727.58 FLOP/byte.}
+\end{figure}
+
+\subsection{Block Size and Dimensionality Sweeps}
+In Suite E1 (Figure~\ref{fig:block_size}, $N=5\text{M}$ SUSY), Stage 3 peaks at $B = 256$ with \textbf{256.96 GFLOP/s} ($679.49\text{ ms}$, \textbf{39.96$\times$} over Suite B serial). Small blocks ($B=64$) slow down because launching $4\times$ more blocks raises Path A global atomic flushes ($103.86\text{ ms}$ update vs.\ $38.63\text{ ms}$ at $B=256$). Stage 1 drops from $69.47$ to $54.59\text{ GFLOP/s}$ at larger blocks due to cache thrashing.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.86\linewidth]{block_size_tuning.pdf}
+  \caption{Block size sweep on UCI SUSY ($N=5\text{M}, D=18, K=32, I=20$); Stage 3 peaks at $B=256$ (256.96 GFLOP/s).}
+  \label{fig:block_size}
+  \Description{GFLOP/s versus thread block size (64 to 1024) for Stages 1, 2, and 3 on 5M SUSY points.}
+\end{figure}
+
+In Suite E2 (Figure~\ref{fig:dim_scaling}, $N=1\text{M}$ synthetic), raising dimensionality $D$ from $8$ to $64$ degrades CPU cache locality ($7.60 \to 5.22\text{ GFLOP/s}$) and inflates Stage 1's AoS stride to $256\text{ bytes}$, dropping Stage 1 to $4.57\times$ speedup (below the 6-core CPU bound). Stage 3 sustains $204.25$--$249.78\text{ GFLOP/s}$ across all $D$, peaking at \textbf{39.10$\times$} speedup at $D=64$.
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=0.83\textwidth]{dim_scaling.pdf}
+  \caption{Throughput and speedup across dimensionality $D \in \{8, 16, 32, 64\}$ ($N=1\text{M}, K=32, I=20$, synthetic Gaussian data).}
+  \label{fig:dim_scaling}
+  \Description{Two-panel plot across D=8, 16, 32, 64 showing GFLOP/s and speedup vs CPU; Stage 3 achieves 39.1x at D=64 while Stage 1 drops below 6x.}
+\end{figure*}
+
+\newpage
+
+\section{Conclusions and Future Work}
+\label{sec:conclusion}
+
+Profiling first confirmed that distance assignment dominates serial K-Means ($97.13\%$ via \texttt{gprof}), and progressive CUDA optimizations removed bottlenecks in order: Padded SoA and shared-memory broadcasts sped up assignment by $4.6\times$--$8.2\times$, and moving reductions plus warp-shuffle convergence onto the GPU eliminated per-iteration PCIe stalls to reach \textbf{33.06$\times$}--\textbf{39.96$\times$} speedup on 5M UCI SUSY points and \textbf{584.4 GFLOP/s} at $K=1024$ with $\ge 99.9936\%$ label parity.
+
+Natural next steps are formulating distance evaluation via dense matrix multiplication ($\|x_i - \mu_c\|^2 = \|x_i\|^2 + \|\mu_c\|^2 - 2 x_i \cdot \mu_c$) to exploit Tensor Cores at large $K$, moving the initial AoS-to-SoA transpose onto the GPU to lower \texttt{setup\_ms}, and adding MPI reductions across multiple GPUs for datasets exceeding single-card memory.
+
+\begin{acks}
+The author thanks Prof.\ Jiajia Li and the CSC 548 Parallel Systems course at North Carolina State University.
+\end{acks}
 
 \bibliographystyle{ACM-Reference-Format}
+\bibliography{references}
 
 \end{document}
