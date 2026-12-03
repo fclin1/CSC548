@@ -41,7 +41,7 @@ echo "[CHECK 5] Deliverable Files Audit:" >> "$AUDIT_FILE"
 FILES=(
     "README.md"
     "Makefile"
-    "Plan.md"
+    "PLAN.md"
     "data/susy.bin"
     "include/config.h"
     "include/timer.h"
@@ -81,13 +81,14 @@ FILES=(
     "figures/roofline.pdf"
     "report/report.md"
     "report/report.tex"
+    "report/references.bib"
     "presentation/slides_outline.md"
 )
 
 ALL_PRESENT=1
 for f in "${FILES[@]}"; do
     if [ -f "$f" ]; then
-        SZ=$(stat -c%s "$f")
+        SZ=$(stat -c%s "$f" 2>/dev/null || stat -f%z "$f")
         echo "  OK: $f ($SZ bytes)" >> "$AUDIT_FILE"
     else
         echo "  MISSING: $f" >> "$AUDIT_FILE"
@@ -96,7 +97,7 @@ for f in "${FILES[@]}"; do
 done
 
 if [ "$ALL_PRESENT" -eq 1 ]; then
-    echo "PASS: All 37 required deliverable files are present and non-empty." >> "$AUDIT_FILE"
+    echo "PASS: All ${#FILES[@]} required deliverable files are present and non-empty." >> "$AUDIT_FILE"
 else
     echo "FAIL: One or more deliverable files are missing." >> "$AUDIT_FILE"
 fi
