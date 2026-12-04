@@ -128,7 +128,7 @@ if os.path.exists("results/suite_e_block_and_dim.csv"):
                 ax2.plot(d_vals, speedups, marker="o", linewidth=2.1, markersize=6.0, label=label, color=colors[impl])
 
         ax1.set_xticks(d_vals)
-        ax1.set_ylim(0, 295)
+        ax1.set_ylim(0, 325)
         ax1.set_xlabel("Dimensionality D (Features)", fontsize=11, fontweight="bold")
         ax1.set_ylabel("Compute Rate (GFLOP/s)", fontsize=11, fontweight="bold")
         ax1.set_title("(a) Compute Throughput vs. Dimensionality D", fontsize=11, fontweight="bold")

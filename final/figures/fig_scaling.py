@@ -96,7 +96,7 @@ if os.path.exists("results/suite_c_gpu_saturation.csv"):
 
         # Mark 1 SM wave across 28 SMs (28 * 256 * 4 = 28,672 points) and L2 spill
         ax1.axvline(x=28672, color="#0072B2", linestyle="--", alpha=0.75, linewidth=1.5)
-        ax1.text(28672 * 1.12, 92, "28 blocks (1/SM)\n2.06 MB < 2.75 MB L2", color="#0072B2", fontsize=8.8, fontweight="bold")
+        ax1.text(28672 * 1.12, 92, "28 blocks (1/SM)\n1.97 MiB < 2.75 MiB L2", color="#0072B2", fontsize=8.8, fontweight="bold")
 
         ax1.set_xscale("log")
         ax1.set_xlabel("Problem Size N (Points)", fontsize=11, fontweight="bold")

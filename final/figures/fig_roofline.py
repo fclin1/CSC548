@@ -14,13 +14,13 @@ def load_csv(path):
 
 
 # Hardware limits
-GPU_PEAK_GFLOPS = 11340.0   # GTX 1080 Ti Boost FP32 GFLOP/s
+GPU_PEAK_GFLOPS = 11340.0   # GTX 1080 Ti Ref Boost FP32 GFLOP/s (1.582 GHz)
 GPU_PEAK_BW = 484.0         # GTX 1080 Ti GDDR5X GB/s
-CPU_PEAK_GFLOPS = 128.0     # i5-9600K 1 Core AVX2 FP32 GFLOP/s
-CPU_PEAK_BW = 41.6          # DDR4-2666 2-ch GB/s
+CPU_PEAK_GFLOPS = 118.4     # i5-9600K 1 Core Base (3.70 GHz) AVX2 FP32 GFLOP/s
+CPU_PEAK_BW = 42.7          # DDR4-2666 2-ch GB/s
 
 GPU_RIDGE_POINT = GPU_PEAK_GFLOPS / GPU_PEAK_BW  # ~23.43 FLOP/byte
-CPU_RIDGE_POINT = CPU_PEAK_GFLOPS / CPU_PEAK_BW  # ~3.08 FLOP/byte
+CPU_RIDGE_POINT = CPU_PEAK_GFLOPS / CPU_PEAK_BW  # ~2.77 FLOP/byte
 
 colors = {
     "kmeans_seq": "#000000",
@@ -37,7 +37,7 @@ gpu_roof = np.minimum(GPU_PEAK_GFLOPS, GPU_PEAK_BW * ai_range)
 ax.plot(ai_range, gpu_roof, color="#009E73", linewidth=2.5, label=f"GTX 1080 Ti Roofline ({GPU_PEAK_GFLOPS:.0f} GFLOP/s, {GPU_PEAK_BW:.0f} GB/s)")
 
 cpu_roof = np.minimum(CPU_PEAK_GFLOPS, CPU_PEAK_BW * ai_range)
-ax.plot(ai_range, cpu_roof, color="#555555", linestyle="--", linewidth=1.8, label=f"Intel i5-9600K 1-Core Roofline ({CPU_PEAK_GFLOPS:.0f} GFLOP/s, {CPU_PEAK_BW:.1f} GB/s)")
+ax.plot(ai_range, cpu_roof, color="#555555", linestyle="--", linewidth=1.8, label=f"Intel i5-9600K 1-Core Base ({CPU_PEAK_GFLOPS:.1f} GFLOP/s, {CPU_PEAK_BW:.1f} GB/s)")
 
 if os.path.exists("results/suite_d_k_sweep.csv"):
     rows_d = load_csv("results/suite_d_k_sweep.csv")

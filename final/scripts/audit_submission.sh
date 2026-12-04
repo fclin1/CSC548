@@ -41,7 +41,7 @@ echo "[CHECK 5] Deliverable Files Audit:" >> "$AUDIT_FILE"
 FILES=(
     "README.md"
     "Makefile"
-    "PLAN.md"
+    "instructions/PLAN.md"
     "data/susy.bin"
     "include/config.h"
     "include/timer.h"
@@ -79,8 +79,8 @@ FILES=(
     "figures/time_breakdown.pdf"
     "figures/roofline.png"
     "figures/roofline.pdf"
-    "report/report.md"
     "report/report.tex"
+    "report/report.pdf"
     "report/references.bib"
     "presentation/slides_outline.md"
 )
